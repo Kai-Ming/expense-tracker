@@ -9,8 +9,12 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   serverTimestamp,
+  where,
 } from "firebase/firestore";
 import { getDownloadURL, getStorage, ref, uploadBytes } from "firebase/storage";
 import { useEffect, useRef, useState } from "react";
@@ -34,6 +38,7 @@ import {
   LOCATION_TRACKING_TASK,
   setTripState,
 } from "../tasks/tripTask";
+import FavouritesPicker, { Favourite } from "./FavouritesPicker";
 import MapComponent from "./MapComponent";
 
 Notifications.setNotificationHandler({
@@ -142,6 +147,10 @@ export default function TripForm() {
     lat: number;
     lng: number;
   } | null>(null);
+  const [startLocation, setStartLcoation] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
   const [currentLocation, setCurrentLocation] = useState<{
     lat: number;
     lng: number;
@@ -207,6 +216,15 @@ export default function TripForm() {
   const isSubmittingRef = useRef(false);
   const roadDistanceRef = useRef<number>(0);
   const hasReachedDestinationRef = useRef<boolean>(false);
+
+  const [tripHistory, setTripHistory] = useState<any[]>([]);
+
+  const [showFavModal, setShowFavModal] = useState(false);
+
+  const [savingTrip, setSavingTrip] = useState(false);
+  const [currentDistance, setCurrentDistance] = useState<string | null>(null);
+
+  const [canSubmitEarly, setCanSubmitEarly] = useState(false);
 
   const OFFICE_COORDINATES = { lat: 3.0277632, lng: 101.4693888 };
   const MIN_TRAVEL_DISTANCE = 0.04;
@@ -282,6 +300,24 @@ export default function TripForm() {
   }, []);
 
   useEffect(() => {
+    if (!userId) return;
+    const q = query(
+      collection(db, "trips"),
+      where("user_id", "==", userId),
+      orderBy("created_at", "desc"),
+      limit(5),
+    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const trips = snapshot.docs.map((doc) => ({
+        id: doc.id,
+        ...doc.data(),
+      }));
+      setTripHistory(trips);
+    });
+    return () => unsubscribe();
+  }, [userId]);
+
+  useEffect(() => {
     remarkRef.current = formRemark;
   }, [formRemark]);
 
@@ -328,6 +364,44 @@ export default function TripForm() {
     return () => clearInterval(id);
   }, [tripActive]);
 
+  useEffect(() => {
+    if (!showEndTripModal) {
+      setCurrentDistance(null);
+      setCanSubmitEarly(false);
+      return;
+    }
+    const dist = getHaversineDistance(startLocation, currentLocation);
+    if (dist < 0.04) {
+      setCurrentDistance(`0 km`);
+      setCanSubmitEarly(false);
+      return;
+    }
+    let cancelled = false;
+    const loadDistance = async () => {
+      try {
+        const distance = await fetchRoadDistance(
+          startLocation,
+          currentLocation,
+        );
+        if (!cancelled) {
+          setCurrentDistance(`${distance} km`);
+
+          setCanSubmitEarly(true);
+        }
+      } catch (err) {
+        console.error("Failed to get distance:", err);
+        if (!cancelled) setCurrentDistance("");
+      }
+    };
+    if (startLocation && currentLocation) {
+      loadDistance();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [startLocation, currentLocation, showEndTripModal]);
+
   const sendTripSavedNotification = async (distance: number, total: number) => {
     await Notifications.scheduleNotificationAsync({
       content: {
@@ -364,6 +438,7 @@ export default function TripForm() {
     setDestination(null);
     setTripActive(false);
     setCurrentLocation(null);
+    setStartLcoation(null);
     currentLocationRef.current = null;
     roadDistanceRef.current = 0;
     hasReachedDestinationRef.current = false;
@@ -406,7 +481,7 @@ export default function TripForm() {
     dest: { lat: number; lng: number },
   ) => {
     return {
-      distance: getHaversineDistance(origin, dest),
+      distance: await fetchRoadDistance(origin, dest),
       toll: 0,
       polyline: "",
     };
@@ -521,27 +596,32 @@ export default function TripForm() {
 
     let subFromAddress = fromAddress;
     let subToAddress = finalToAddress;
-    let subDistance = finalDistance;
+    //let subDistance = finalDistance;
     let finalTollAmount = finalToll;
+
+    let subDistance = await fetchRoadDistance(
+      startLocation,
+      currentLocationRef.current!,
+    );
 
     // Perform comparison if going home and we have a valid starting point
     if (toHome && points && currentLocation) {
       const resultToCurrent = await fetchRoadDistanceAndToll(
-        points,
+        startLocation,
         currentLocation,
       );
 
-      if (resultToCurrent.distance * 1.2 > drivingDistance) {
+      /* if (resultToCurrent.distance * 1.2 > drivingDistance) {
         resultToCurrent.distance = drivingDistance;
-      }
+      } */
 
       const resultToOffice = await fetchRoadDistanceAndToll(
-        points,
+        startLocation,
         officeCoords,
       );
 
       if (resultToOffice.distance < resultToCurrent.distance) {
-        subDistance = resultToOffice.distance;
+        //subDistance = resultToOffice.distance;
         if (officeCoords) {
           subToAddress = await getAddressFromCoords(
             officeCoords.lat,
@@ -555,21 +635,21 @@ export default function TripForm() {
     } else if (fromHome && points && currentLocation) {
       // Perform comparison if coming from home
       const resultFromCurrent = await fetchRoadDistanceAndToll(
-        points,
-        currentLocation,
+        startLocation,
+        destination,
       );
 
-      if (resultFromCurrent.distance * 1.2 > drivingDistance) {
+      /* if (resultFromCurrent.distance * 1.2 > drivingDistance) {
         resultFromCurrent.distance = drivingDistance;
-      }
+      } */
 
       const resultFromOffice = await fetchRoadDistanceAndToll(
         officeCoords,
-        points,
+        destination,
       );
 
       if (resultFromOffice.distance < resultFromCurrent.distance) {
-        subDistance = resultFromOffice.distance;
+        //subDistance = resultFromOffice.distance;
         if (officeCoords) {
           subFromAddress = await getAddressFromCoords(
             officeCoords.lat,
@@ -597,7 +677,7 @@ export default function TripForm() {
       mileageRateTemp = mileageRateOutstation;
     }
 
-    let mileage = subDistance * mileageRate;
+    let mileage = subDistance * mileageRateTemp;
     let total = mileage + finalTollAmount;
 
     try {
@@ -623,7 +703,7 @@ export default function TripForm() {
 
       await sendTripSavedNotification(subDistance, total);
 
-      Alert.alert("Success", "Your trip data has been saved.");
+      Alert.alert("Success", "Your trip data has been saved.", startLocation);
       resetForm();
     } catch (error) {
       console.error("Error saving trip:", error);
@@ -662,16 +742,18 @@ export default function TripForm() {
     });
 
     await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
-      accuracy: Location.Accuracy.High,
-      distanceInterval: 10,
-      deferredUpdatesInterval: 1000,
+      accuracy: Location.Accuracy.BestForNavigation,
+      distanceInterval: 25, // metres; large values = sparse points
+      timeInterval: 5000, // Android
+      deferredUpdatesInterval: 0, // don't let it batch/hold updates
+      pausesUpdatesAutomatically: false, // iOS
+      activityType: Location.ActivityType.AutomotiveNavigation, // iOS
+      showsBackgroundLocationIndicator: true, // iOS
       foregroundService: {
-        notificationTitle: "Trip in Progress",
-        notificationBody: "Tracking your location for the expense report.",
-        notificationColor: "#2196F3",
+        // Android: without this, updates die in background
+        notificationTitle: "Trip in progress",
+        notificationBody: "Tracking your mileage",
       },
-      // iOS: don't let the OS pause updates when it thinks you're stationary
-      pausesUpdatesAutomatically: false,
     });
 
     console.log(
@@ -867,6 +949,7 @@ export default function TripForm() {
 
       const curr = { lat: loc.coords.latitude, lng: loc.coords.longitude };
       setCurrentLocation(curr);
+      setStartLcoation(curr);
       setPoints((prev) => [curr, prev[1]]);
 
       const addressText = await getAddressFromCoords(
@@ -967,7 +1050,7 @@ export default function TripForm() {
         setTotalTraveledDistance(newTotal);
         setDistance(`${newTotal.toFixed(2)} km`);
 
-        await checkAndAutoSubmitWithRoadDistance(curr, originCoords);
+        await checkAndAutoSubmitWithRoadDistance(curr, startLocation);
       }
 
       lastCoordsRef.current = curr;
@@ -1142,6 +1225,14 @@ export default function TripForm() {
     }
   };
 
+  const handleSelectFav = (fav: Favourite) => {
+    setToAddress(fav.address);
+    setDestination(fav.coords ?? null);
+    updateDestination(fav.coords ?? homeCoords);
+
+    setShowFavModal(false);
+  };
+
   const clearAddress = () => {
     setToAddress("");
     setDestination(null);
@@ -1220,23 +1311,71 @@ export default function TripForm() {
     }
   };
 
+  const fetchRoadDistance = async (
+    origin: { lat: number; lng: number },
+    dest: { lat: number; lng: number },
+  ) => {
+    const key = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
+    const res = await fetch(
+      "https://routes.googleapis.com/directions/v2:computeRoutes",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": key ?? "",
+          "X-Goog-FieldMask": "routes.distanceMeters",
+          // If your key is restricted to Android/iOS apps, also send:
+          // "X-Android-Package": "com.your.app",
+          // "X-Android-Cert": "<SHA-1 fingerprint, no colons>",
+          // "X-Ios-Bundle-Identifier": "com.your.app",
+        },
+        body: JSON.stringify({
+          origin: {
+            location: {
+              latLng: { latitude: origin.lat, longitude: origin.lng },
+            },
+          },
+          destination: {
+            location: { latLng: { latitude: dest.lat, longitude: dest.lng } },
+          },
+          travelMode: "DRIVE",
+        }),
+      },
+    );
+
+    // FIX 3: fail loudly instead of silently returning 0 km
+    if (!res.ok) {
+      throw new Error(`Routes API ${res.status}: ${await res.text()}`);
+    }
+
+    const data = await res.json();
+    const meters = data.routes?.[0]?.distanceMeters;
+    if (!meters) throw new Error("Routes API returned no route");
+    return meters / 1000;
+  };
+
   // Then use it anywhere in your component:
   const calculateDistance = async () => {
     try {
       const origin = currentLocation;
       const dest = destination;
 
-      const result = await getRoadDistance(origin, dest);
-      console.log(`Distance: ${result.distance.toFixed(2)} km`);
-      console.log(`Duration: ${result.durationMinutes.toFixed(0)} min`);
+      const result = await fetchRoadDistance(origin, dest);
+      /* console.log(`Distance: ${result.distance.toFixed(2)} km`);
+      console.log(`Duration: ${result.durationMinutes.toFixed(0)} min`); */
 
       // Use the distance for calculations
-      const mileageCost = result.distance * mileageRate;
+      const mileageCost = result * mileageRate;
       console.log(`Mileage cost: RM ${mileageCost.toFixed(2)}`);
-      setDrivingDistance(result.distance);
+      setDrivingDistance(result);
     } catch (error) {
       console.error("Failed to get distance:", error);
     }
+  };
+
+  const getDistance = async () => {
+    const distance = fetchRoadDistance(startLocation, currentLocation);
+    return distance;
   };
 
   /* const submitTrip = async () => {
@@ -1278,7 +1417,9 @@ export default function TripForm() {
     if (!currentLoc) return;
 
     try {
-      let finalDistance = totalTraveledDistanceRef.current;
+      const result = await fetchRoadDistanceAndToll(startLocation, destination);
+      let finalDistance = result.distance;
+      // let finalDistance = totalTraveledDistanceRef.current;
       let finalToAddress = toAddressRef.current;
       let finalFromAddress = fromAddress;
       let finalToll = 0;
@@ -1287,16 +1428,16 @@ export default function TripForm() {
       // toHome logic with road distance
       if (toHome && startPoint && officeCoords) {
         const resultToCurrent = await fetchRoadDistanceAndToll(
-          startPoint,
+          startLocation,
           currentLoc,
         );
         const resultToOffice = await fetchRoadDistanceAndToll(
-          startPoint,
+          startLocation,
           officeCoords,
         );
 
         if (resultToOffice.distance < resultToCurrent.distance) {
-          finalDistance = resultToOffice.distance;
+          //finalDistance = resultToOffice.distance;
           finalToAddress = await getAddressFromCoords(
             officeCoords.lat,
             officeCoords.lng,
@@ -1307,16 +1448,16 @@ export default function TripForm() {
         }
       } else if (fromHome && startPoint && officeCoords) {
         const resultFromCurrent = await fetchRoadDistanceAndToll(
-          startPoint,
+          startLocation,
           currentLoc,
         );
         const resultFromOffice = await fetchRoadDistanceAndToll(
           officeCoords,
-          startPoint,
+          currentLoc,
         );
 
         if (resultFromOffice.distance < resultFromCurrent.distance) {
-          finalDistance = resultFromOffice.distance;
+          //finalDistance = resultFromOffice.distance;
           finalFromAddress = await getAddressFromCoords(
             officeCoords.lat,
             officeCoords.lng,
@@ -1325,8 +1466,11 @@ export default function TripForm() {
         } else {
           finalToll = resultFromCurrent.toll;
         }
-      } else if (dest) {
-        const result = await fetchRoadDistanceAndToll(currentLoc, dest);
+      } /* else if (dest) {
+        const result = await fetchRoadDistanceAndToll(
+          startLocation,
+          destination,
+        );
         finalToll = result.toll;
         // Use the road distance from origin to destination if available
         if (roadDistanceRef.current > 0) {
@@ -1335,7 +1479,8 @@ export default function TripForm() {
           // Fallback: use the accumulated distance
           finalDistance = totalTraveledDistanceRef.current;
         }
-      }
+        finalDistance = result.distance;
+      } */
 
       const mileage = finalDistance * mileageRate;
       const total = mileage + finalToll;
@@ -1383,6 +1528,7 @@ export default function TripForm() {
   };
 
   const submitTripEarly = async () => {
+    setSavingTrip(true);
     const currentLoc = currentLocationRef.current;
     if (!currentLoc) {
       Alert.alert(
@@ -1393,7 +1539,8 @@ export default function TripForm() {
     }
 
     try {
-      const finalDistance = totalTraveledDistanceRef.current;
+      const result = await fetchRoadDistanceAndToll(startLocation, currentLoc);
+      const finalDistance = result.distance;
       const finalRouteCoords = routeCoordsRef.current;
 
       const geo = await Location.reverseGeocodeAsync({
@@ -1429,6 +1576,8 @@ export default function TripForm() {
     } catch (error) {
       console.error("Submission error:", error);
       Alert.alert("Error", "Failed to save the trip.");
+    } finally {
+      setSavingTrip(false);
     }
   };
 
@@ -1460,7 +1609,7 @@ export default function TripForm() {
                     Do you want to end trip early? Please give a reason.
                   </Text>
                   <Text style={styles.modalSubtitle}>
-                    Distance Travelled: {distance}
+                    Distance Travelled: {currentDistance || "Calculating..."}
                   </Text>
 
                   <Text style={styles.modalSubtitle}>Reason:</Text>
@@ -1480,11 +1629,16 @@ export default function TripForm() {
 
                 <View style={styles.buttonRow}>
                   <TouchableOpacity
-                    style={[styles.dialogButton, styles.cancelButton]}
+                    style={[
+                      styles.dialogButton,
+                      styles.cancelButton,
+                      savingTrip && { opacity: 0.7 },
+                    ]}
                     onPress={() => {
                       setShowEndTripModal(false);
                       setEndTripReason("");
                     }}
+                    disabled={savingTrip}
                   >
                     <Text style={styles.textStyle}>Cancel</Text>
                   </TouchableOpacity>
@@ -1493,15 +1647,19 @@ export default function TripForm() {
                     style={[
                       styles.dialogButton,
                       styles.submitButton,
-                      isSaving && { opacity: 0.7 },
+                      (savingTrip || endTripReason === "") && { opacity: 0.7 },
                     ]}
                     onPress={() => {
-                      console.log("a");
-                      submitTripEarly();
+                      if (!canSubmitEarly) {
+                        Alert.alert("Submission fail", "Distance is 0 km");
+                        return;
+                      } else {
+                        submitTripEarly();
+                      }
                     }}
-                    disabled={isSaving || endTripReason === ""}
+                    disabled={savingTrip || endTripReason === ""}
                   >
-                    {isSaving ? (
+                    {savingTrip ? (
                       <ActivityIndicator color="#fff" size="small" />
                     ) : (
                       <Text style={styles.textStyle}>Confirm</Text>
@@ -1583,6 +1741,7 @@ export default function TripForm() {
               updateDestination(location);
             }}
             disabled={selectedGoingIndex !== 0}
+            history={tripHistory.map((trip) => trip.to_address)}
           />
           <View style={[{ flexDirection: "row", marginTop: 5 }]}>
             <TouchableOpacity
@@ -1657,7 +1816,34 @@ export default function TripForm() {
                 Home
               </Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.dialogButton,
+                styles.submitButton,
+                {
+                  marginLeft: 15,
+                  paddingVertical: 12,
+                  borderRadius: 8,
+                  flex: 0.35,
+                  alignItems: "center",
+                },
+              ]}
+              onPress={() => {
+                console.log("favourites");
+                setShowFavModal(true);
+              }}
+              disabled={tripActive}
+            >
+              <Text style={[styles.textStyle, { fontWeight: "normal" }]}>
+                ⭐
+              </Text>
+            </TouchableOpacity>
           </View>
+          <FavouritesPicker
+            visible={showFavModal}
+            onClose={() => setShowFavModal(false)}
+            onSelect={handleSelectFav}
+          />
 
           {/* <View style={{ flex: 1, justifyContent: "center", padding: 20 }}>
             <TestNotification />
@@ -1674,14 +1860,14 @@ export default function TripForm() {
             numberOfLines={3}
           />
 
-          {distance && (
+          {/* {distance && (
             <View style={styles.distanceBadge}>
               <Text style={styles.distanceText}>📏 Distance: {distance}</Text>
               <Text style={styles.addressPreview} numberOfLines={1}>
                 {fromAddress} → {toAddress}
               </Text>
             </View>
-          )}
+          )} */}
 
           <TouchableOpacity
             style={[
@@ -1713,7 +1899,7 @@ export default function TripForm() {
               } else {
                 const startTime = new Date();
                 setFromTime(startTime);
-                setTripActive(true);
+                //setTripActive(true);
                 await startTracking();
                 Alert.alert(
                   "Trip Started",
@@ -1821,6 +2007,7 @@ const styles = StyleSheet.create({
     padding: 12,
     flex: 1,
     alignItems: "center",
+    justifyContent: "center",
   },
   screenOverlay: {
     flex: 1,

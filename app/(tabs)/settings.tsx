@@ -2,6 +2,7 @@ import { exportCustomersToCSV } from "@/components/CustomerExporter";
 import PlacesInput from "@/components/PlacesInput";
 import SelectUserModal from "@/components/SelectUserModal";
 import { Text, View } from "@/components/Themed";
+import * as Application from "expo-application";
 import { useFocusEffect, useRouter } from "expo-router";
 import {
   EmailAuthProvider,
@@ -320,6 +321,11 @@ export default function settings() {
     0: "HQ",
     1: "Penang",
   };
+
+  const version =
+    Platform.OS === "web"
+      ? "v1.4.4"
+      : `v${Application.nativeApplicationVersion ?? ""}`;
 
   useEffect(() => {
     const auth = getAuth();
@@ -4000,7 +4006,7 @@ export default function settings() {
           />
         </>
       )}
-      <Text style={styles.bottomScrollText}>v1.4.3</Text>
+      <Text style={styles.bottomScrollText}>{version}</Text>
     </View>
   );
 }

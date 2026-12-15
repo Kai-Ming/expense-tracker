@@ -1,28 +1,30 @@
 import TripForm from "@/components/TripForm";
 import { db } from "@/firebaseConfig";
+import * as Application from "expo-application";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import {
-    collection,
-    deleteDoc,
-    doc,
-    getDoc,
-    onSnapshot,
-    orderBy,
-    query,
-    Timestamp,
-    where,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  orderBy,
+  query,
+  Timestamp,
+  where,
 } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
-    Alert,
-    Image,
-    Modal,
-    Platform,
-    Pressable,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  Alert,
+  Image,
+  Linking,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
 
 interface Trip {
@@ -50,6 +52,9 @@ export default function TripScreen() {
 
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const [version, setVersion] = useState<number>(0);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
 
   useEffect(() => {
     const auth = getAuth();
@@ -86,6 +91,38 @@ export default function TripScreen() {
     });
     return () => unsubscribe();
   }, [userId]);
+
+  useEffect(() => {
+    const configId = process.env.EXPO_PUBLIC_FIREBASE_CONFIG_ID;
+
+    const unsubscribe = onSnapshot(
+      doc(db, "config", "7HTZfcBtebPsm0zlZB3c"),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.mobile_version) setVersion(data.mobile_version);
+        }
+      },
+    );
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (version == 0) {
+      return;
+    }
+
+    const deviceVersion = parseInt(Application.nativeBuildVersion ?? "0", 10);
+
+    console.log("Online version:", version);
+    console.log("Device version:", deviceVersion);
+
+    if (version != deviceVersion) {
+      setShowUpdateModal(false);
+    } else {
+      setShowUpdateModal(false);
+    }
+  }, [version]);
 
   // Helper function to safely format the auto-generated server timestamp or string date
   const formatDate = (dateValue: any) => {
@@ -286,8 +323,57 @@ export default function TripScreen() {
     );
   };
 
+  const renderUpdateModal = () => {
+    return (
+      <Modal
+        visible={showUpdateModal}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowUpdateModal(false)}
+      >
+        <View style={styles.screenOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalView}>
+              <Text style={styles.modalTitle}>Update App</Text>
+              <View style={styles.formGroup}>
+                <Text style={styles.modalSubtitle}>
+                  The current app is outdated, please update the app.
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.button}
+                onPress={() => openPlayStore()}
+              >
+                <Text style={styles.textStyle}>Update</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  const openPlayStore = async () => {
+    const packageName = Application.applicationId; // e.g. "com.yourcompany.yourapp"
+
+    const playStoreUrl = `market://details?id=${packageName}`;
+    const webUrl = `https://play.google.com/store/apps/details?id=${packageName}`;
+
+    try {
+      const supported = await Linking.canOpenURL(playStoreUrl);
+      await Linking.openURL(supported ? playStoreUrl : webUrl);
+    } catch (error) {
+      console.error("Failed to open store:", error);
+      // last-resort fallback
+      Linking.openURL(webUrl).catch(() =>
+        Alert.alert("Error", "Could not open the Play Store."),
+      );
+    }
+  };
+
   return (
     <View style={styles.container}>
+      {renderUpdateModal()}
       <TripForm />
     </View>
   );
@@ -407,4 +493,52 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   deleteButtonText: { color: "#fff", fontWeight: "bold" },
+  screenOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  modalView: {
+    width: "80%",
+    backgroundColor: "white",
+    borderRadius: 12,
+    padding: 25,
+    alignItems: "stretch",
+    shadowColor: "#000",
+    elevation: 5,
+  },
+  formGroup: {
+    width: "100%",
+    alignItems: "flex-start",
+    marginBottom: 20,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: "bold",
+    marginBottom: 15,
+  },
+  modalRow: {
+    flexDirection: "row",
+    width: "100%",
+    marginTop: 2,
+  },
+  modalSubtitle: {
+    fontSize: 16,
+    fontWeight: "normal",
+    marginBottom: 8,
+    color: "#666",
+  },
+  button: {
+    borderRadius: 8,
+    padding: 12,
+    elevation: 2,
+    alignItems: "center",
+    backgroundColor: "#2196F3",
+  },
+  textStyle: {
+    color: "white",
+    fontWeight: "bold",
+  },
 });

@@ -1,5 +1,6 @@
 // CustomerExporter.web.ts
 import { Alert } from "react-native";
+import { extractAllCustomers } from "./getCustomers";
 
 // Type definitions
 interface Expense {
@@ -131,9 +132,13 @@ export const exportCustomersToCSV = (
 ): void => {
   try {
     // Extract all customers
-    const allCustomers: Customer[] = [];
+    const allCustomers: Customer[] = extractAllCustomers({
+      allMileage,
+      allGeneral,
+      allOutstation,
+    });
 
-    // Helper to format date consistently
+    /* // Helper to format date consistently
     const formatDate = (date: any): string => {
       if (!date) return "";
 
@@ -227,7 +232,7 @@ export const exportCustomersToCSV = (
           }
         });
       }
-    });
+    }); */
 
     if (allCustomers.length === 0) {
       alert("No customers found to export");

@@ -3145,7 +3145,8 @@ export default function OutstationExpenseFormMobile() {
 
   const getTotalMileage = () => {
     return addedTrips.reduce(
-      (sum, trip) => sum + (parseFloat(trip.mileage) || 0),
+      (sum, trip) =>
+        sum + (parseFloat(trip.distance) || 0) * mileageRateOutstation,
       0,
     );
   };
@@ -5349,7 +5350,15 @@ export default function OutstationExpenseFormMobile() {
             paddingTop: 10,
           }}
         >
-          <Text style={[styles.formLabel, { fontSize: 16 }]}>Places:</Text>
+          <Text
+            style={[
+              styles.formLabel,
+              styles.fieldLabelMandatory,
+              { fontSize: 16 },
+            ]}
+          >
+            Places:
+          </Text>
           {formRequestPlaces.map((place, index) => {
             if (index === 0) return null;
 

@@ -10,7 +10,10 @@
     "dev": "adb reverse tcp:8081 tcp:8081 && npx expo start --localhost",
     "dev:device": "adb reverse tcp:8081 tcp:8081 && npx expo start --localhost --device",
     "build": "eas build --platform android --profile preview --local",
-    "build:cloud": "eas build -p android --profile preview"
+    "build:cloud": "eas build -p android --profile preview",
+    "connect": "adb reverse tcp:8081 tcp:8081",
+    "run": "npx expo start --localhost",
+    "bump:version-code": "node admin/bump-version-code.js"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",

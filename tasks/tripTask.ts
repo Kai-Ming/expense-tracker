@@ -20,6 +20,8 @@ const TRIP_STATE_KEY = "@trip_state";
 const MIN_APPEND_DELTA_KM = 0.005;
 const MIN_DISTANCE_DELTA_KM = 0.002;
 const MAX_ROUTE_POINTS = 2000;
+const GAP_KM = 0.3; // FIX 1: a jump bigger than this means we missed points
+const MAX_ACCURACY_M = 30; // ignore GPS fixes worse than this
 
 // ---- Persistent trip state shape ----
 type TripState = {
@@ -42,12 +44,7 @@ type TripState = {
   submitted: boolean;
 };
 
-// tasks/tripTask.ts — top of file
 console.log("[tripTask] MODULE LOADED");
-console.log(
-  "[tripTask] MODULE EVALUATED, pid=",
-  typeof process !== "undefined" ? process.pid : "?",
-);
 
 if (!getApps().length) {
   initializeApp({
@@ -124,6 +121,10 @@ async function fetchRoadDistance(
         "Content-Type": "application/json",
         "X-Goog-Api-Key": key ?? "",
         "X-Goog-FieldMask": "routes.distanceMeters",
+        // If your key is restricted to Android/iOS apps, also send:
+        // "X-Android-Package": "com.your.app",
+        // "X-Android-Cert": "<SHA-1 fingerprint, no colons>",
+        // "X-Ios-Bundle-Identifier": "com.your.app",
       },
       body: JSON.stringify({
         origin: {
@@ -136,8 +137,15 @@ async function fetchRoadDistance(
       }),
     },
   );
+
+  // FIX 3: fail loudly instead of silently returning 0 km
+  if (!res.ok) {
+    throw new Error(`Routes API ${res.status}: ${await res.text()}`);
+  }
+
   const data = await res.json();
-  const meters = data.routes?.[0]?.distanceMeters ?? 0;
+  const meters = data.routes?.[0]?.distanceMeters;
+  if (!meters) throw new Error("Routes API returned no route");
   return meters / 1000;
 }
 
@@ -228,15 +236,32 @@ async function submitTrip(
 ) {
   const db = getFirestore(getApp());
 
-  let finalDistance = state.totalDistance;
+  let finalDistance = state.totalDistance || 0;
   let finalToAddress = state.toAddress;
   let finalToll = 0;
 
-  /* if (state.origin && state.destination) {
+  // FIX 2: a driven path can't be shorter than the straight line.
+  // If the GPS total is suspiciously close to (or below) it, points were
+  // missed, so use Google's road distance instead.
+  if (state.origin) {
+    const straight = haversine(state.origin, finalCoords);
+    /* if (finalDistance < straight * 1.15) {
+      try {
+        const road = await fetchRoadDistance(state.origin, finalCoords);
+        if (road > finalDistance) finalDistance = road;
+        finalDistance = road;
+      } catch (e) {
+        console.error("[tripTask] sanity-check road distance failed", e);
+      }
+    } */
     try {
-      finalDistance = await fetchRoadDistance(state.origin, state.destination);
-    } catch {}
-  } */
+      const road = await fetchRoadDistance(state.origin, finalCoords);
+      /* if (road > finalDistance) finalDistance = road; */
+      finalDistance = road;
+    } catch (e) {
+      console.error("[tripTask] sanity-check road distance failed", e);
+    }
+  }
 
   if (state.toHome && state.origin && state.officeCoords) {
     try {
@@ -244,18 +269,18 @@ async function submitTrip(
         fetchRoadDistance(state.origin, finalCoords),
         fetchRoadDistance(state.origin, state.officeCoords),
       ]);
-      if (toCurrent > 0 && toOffice > 0) {
-        if (toOffice < toCurrent) {
-          finalDistance = toOffice;
-          finalToAddress = await reverseGeocode(
-            state.officeCoords.lat,
-            state.officeCoords.lng,
-          );
-        } else {
-          finalDistance = toCurrent;
-        }
+      if (toOffice < toCurrent) {
+        finalDistance = toOffice;
+        finalToAddress = await reverseGeocode(
+          state.officeCoords.lat,
+          state.officeCoords.lng,
+        );
+      } else {
+        finalDistance = toCurrent;
       }
-    } catch {}
+    } catch (e) {
+      console.error("[tripTask] toHome road distance failed", e);
+    }
   }
 
   const rate =
@@ -292,30 +317,15 @@ async function submitTrip(
   );
 }
 
-// ════════════════════════════════════════════════════════════════════
-// OPTION A: in-process mutex
-//
-// `isSubmitting` is a module-scope boolean. Because RN's JS runtime is
-// single-threaded, a synchronous `if (isSubmitting) return;
-// isSubmitting = true;` sequence is atomic — no other invocation of the
-// task callback can interleave between the check and the set. This
-// closes the concurrent-invocation race that the old
-// "re-read state.submitted" approach could not.
-//
-// Scope of the guarantee: only protects against overlapping task
-// invocations within the SAME JS runtime. If the OS kills the runtime
-// mid-submit and restarts it, `isSubmitting` resets to false. In that
-// rare case a duplicate `addDoc` is still possible. Option B (stable
-// doc ID + setDoc) is the only way to eliminate that case entirely.
-// ════════════════════════════════════════════════════════════════════
+// In-process mutex (see earlier notes on its scope).
 let isSubmitting = false;
 
-// ---- THE TASK ----
-TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
+// ---- The handler (was the body of defineTask) ----
+async function handleLocations({ data, error }: any) {
   console.log("[tripTask] FIRED", {
-    hasData: !!data,
     error: error?.message,
     locations: data?.locations?.length ?? 0,
+    timestamps: (data?.locations ?? []).map((l: any) => l.timestamp),
   });
   if (error) {
     console.error("Background task error:", error);
@@ -326,20 +336,34 @@ TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
 
   const state = await getTripState();
   if (!state || state.submitted) return;
+  if (typeof state.totalDistance !== "number") state.totalDistance = 0;
+  if (!Array.isArray(state.routeCoords)) state.routeCoords = [];
 
   for (const loc of locations) {
+    if ((loc.coords.accuracy ?? 999) > MAX_ACCURACY_M) continue;
+
     const curr = { lat: loc.coords.latitude, lng: loc.coords.longitude };
 
-    // Accumulate distance
-    if (state.lastCoords) {
+    // FIX 1: accumulate distance; fill big gaps with road distance.
+    // lastCoords only moves when a segment is counted.
+    if (!state.lastCoords) {
+      state.lastCoords = curr;
+    } else {
       const delta = haversine(state.lastCoords, curr);
       if (delta >= MIN_DISTANCE_DELTA_KM) {
-        state.totalDistance += delta;
+        if (delta > GAP_KM) {
+          const road = await fetchRoadDistance(state.lastCoords, curr).catch(
+            () => 0,
+          );
+          state.totalDistance += road > delta ? road : delta;
+        } else {
+          state.totalDistance += delta;
+        }
         state.lastCoords = curr;
       }
     }
-    state.lastCoords = curr;
 
+    // Route points for the map image (single push; duplicate block removed)
     const last = state.routeCoords[state.routeCoords.length - 1];
     const movedEnough =
       !last ||
@@ -347,17 +371,9 @@ TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
         MIN_APPEND_DELTA_KM;
 
     if (movedEnough) {
-      if (state.routeCoords.length < MAX_ROUTE_POINTS) {
-        state.routeCoords.push({ latitude: curr.lat, longitude: curr.lng });
-      } else {
-        // Decimate: drop every other point to make room, then append.
+      if (state.routeCoords.length >= MAX_ROUTE_POINTS) {
         state.routeCoords = state.routeCoords.filter((_, i) => i % 2 === 0);
-        state.routeCoords.push({ latitude: curr.lat, longitude: curr.lng });
       }
-    }
-
-    // Cap routeCoords growth
-    if (state.routeCoords.length < MAX_ROUTE_POINTS) {
       state.routeCoords.push({ latitude: curr.lat, longitude: curr.lng });
     }
 
@@ -365,42 +381,28 @@ TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
     if (state.destination) {
       const d = haversine(curr, state.destination);
       if (d <= state.arrivalDistance) {
-        // ⬇️⬇️ THE MUTEX ⬇️⬇️
-        // No `await` between these two statements. JS is single-threaded,
-        // so no other invocation can run in between. First caller wins;
-        // every other concurrent caller bails immediately.
         if (isSubmitting) return;
         isSubmitting = true;
 
         try {
-          // Persist the submitted flag BEFORE the network call so that if
-          // the process is killed mid-submit, the task won't re-enter on
-          // restart with submitted=false and duplicate the write.
           state.submitted = true;
           await setTripState(state);
 
           await submitTrip(state, curr);
 
-          // Success → clear state and stop tracking
           await setTripState(null);
           await Location.stopLocationUpdatesAsync(LOCATION_TRACKING_TASK);
           return;
         } catch (e) {
           console.error("background submit failed", e);
-
-          // Reset the submitted flag so a later location update retries.
           state.submitted = false;
           await setTripState(state);
-
           await safeNotify(
             "Trip Auto-Submit Failed",
             "Will retry when you move again, or open the app to submit manually.",
           );
-
-          // Don't stop tracking — let it retry on the next update.
           return;
         } finally {
-          // Release the mutex so the next invocation can try again.
           isSubmitting = false;
         }
       }
@@ -409,4 +411,15 @@ TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
 
   // Persist progress for the next invocation
   await setTripState(state);
+}
+
+// FIX 4: serialise invocations so overlapping batches can't overwrite
+// each other's distance (read → await → write races).
+let queue: Promise<void> = Promise.resolve();
+
+TaskManager.defineTask(LOCATION_TRACKING_TASK, (body: any) => {
+  queue = queue
+    .then(() => handleLocations(body))
+    .catch((e) => console.error("[tripTask] handler error", e));
+  return queue;
 });

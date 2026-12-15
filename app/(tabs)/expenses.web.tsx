@@ -5891,7 +5891,7 @@ export default function ExpensesWebScreen() {
                     marginBottom: 4,
                   }}
                 >
-                  Laundry:
+                  Laundry: {expense.id}
                 </Text>
                 {isEditing ? (
                   <TextInput

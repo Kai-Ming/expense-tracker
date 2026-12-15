@@ -2970,7 +2970,8 @@ export default function OutstationExpenseForm() {
 
   const getTotalMileage = () => {
     return addedTrips.reduce(
-      (sum, trip) => sum + (parseFloat(trip.mileage) || 0),
+      (sum, trip) =>
+        sum + (parseFloat(trip.distance) || 0) * mileageRateOutstation,
       0,
     );
   };

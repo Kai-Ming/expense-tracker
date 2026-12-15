@@ -29,6 +29,7 @@ export default {
       supportsTablet: true,
     },
     android: {
+      versionCode: 10,
       googleServicesFile: "./google-services.json",
       adaptiveIcon: {
         foregroundImage: "./assets/images/adaptive-icon.png",

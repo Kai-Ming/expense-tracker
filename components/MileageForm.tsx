@@ -2014,7 +2014,13 @@ export default function MileageForm() {
                                   style={[
                                     styles.dialogButton,
                                     styles.submitButton,
-                                    { marginLeft: 15 },
+                                    {
+                                      marginLeft: 15,
+                                      paddingVertical: 12,
+                                      borderRadius: 8,
+                                      flex: 0.35,
+                                      alignItems: "center",
+                                    },
                                   ]}
                                   onPress={() => {
                                     console.log("open favourite list");
@@ -2030,7 +2036,7 @@ export default function MileageForm() {
                                       },
                                     ]}
                                   >
-                                    Favourites
+                                    ⭐
                                   </Text>
                                 </TouchableOpacity>
                               </View>

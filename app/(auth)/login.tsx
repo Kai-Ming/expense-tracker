@@ -156,7 +156,7 @@ export default function LoginPage() {
       if (Platform.OS === "web") {
         router.replace("/dashboard");
       } else {
-        router.replace("/submit");
+        router.replace("/trip");
       }
     }
   };

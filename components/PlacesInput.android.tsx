@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
-    FlatList,
-    Modal,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View
+  FlatList,
+  Modal,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
 
@@ -17,6 +17,7 @@ function PlacesInput({
   onPlaceSelected,
   value,
   disabled = false,
+  history = [],
 }: {
   placeholder: string;
   onPlaceSelected: (
@@ -25,6 +26,7 @@ function PlacesInput({
   ) => void;
   value: string;
   disabled?: boolean;
+  history?: string[];
 }) {
   const [query, setQuery] = useState("");
   const [predictions, setPredictions] = useState([]);
@@ -83,6 +85,30 @@ function PlacesInput({
       setShowMapModal(false);
     }
   };
+
+  const historyPredictions = (history as string[]).map((address) => ({
+    __isHistory: true as const,
+    placePrediction: {
+      placeId: `history:${address}`,
+      text: { text: address },
+      structuredFormat: {
+        mainText: { text: address },
+        secondaryText: { text: "Recent" },
+      },
+    },
+  }));
+
+  const trimmed = query.trim();
+
+  const filteredHistory = trimmed
+    ? historyPredictions.filter((h) =>
+        h.placePrediction.text.text
+          .toLowerCase()
+          .includes(trimmed.toLowerCase()),
+      )
+    : historyPredictions;
+
+  const dropdownData = trimmed.length < 2 ? filteredHistory : predictions;
 
   const fetchPredictions = async (text: string) => {
     if (text.length < 2) return setPredictions([]);
@@ -242,50 +268,44 @@ function PlacesInput({
               pointerEvents={disabled ? "none" : "auto"}
             />
           </View>
+
+          {!disabled && (
+            <TouchableOpacity
+              style={styles.mapButton}
+              onPress={() => setShowMapModal(true)}
+            >
+              <Text style={styles.mapButtonText}>🗺️</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
-        {!disabled && isDropdownOpen && predictions.length > 0 && (
-          <FlatList
-            data={predictions}
-            keyExtractor={(item: any) => item.placePrediction.placeId}
-            style={[
-              styles.list,
-              {
-                position: "absolute",
-                top: "100%",
-                left: 0,
-                right: 0,
-                maxHeight: 200,
-                zIndex: 1000,
-                elevation: 1000,
-              },
-            ]}
-            keyboardShouldPersistTaps="handled"
-            renderItem={({ item }: any) => (
-              <TouchableOpacity
-                style={styles.row}
-                onPress={() => handleSelect(item)}
-              >
-                <Text style={styles.mainText}>
-                  {item.placePrediction.structuredFormat.mainText.text}
-                </Text>
-                <Text style={styles.secondaryText}>
-                  {item.placePrediction.structuredFormat.secondaryText?.text}
-                </Text>
-              </TouchableOpacity>
-            )}
-          />
-        )}
+        {!disabled &&
+          isDropdownOpen &&
+          (predictions.length > 0 || filteredHistory.length > 0) && (
+            <FlatList
+              data={dropdownData}
+              keyExtractor={(item: any) => item.placePrediction.placeId}
+              style={styles.list}
+              nestedScrollEnabled
+              scrollEnabled
+              showsVerticalScrollIndicator
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }: any) => (
+                <TouchableOpacity
+                  style={styles.row}
+                  onPress={() => handleSelect(item)}
+                >
+                  <Text style={styles.mainText}>
+                    {item.placePrediction.structuredFormat.mainText.text}
+                  </Text>
+                  <Text style={styles.secondaryText}>
+                    {item.placePrediction.structuredFormat.secondaryText?.text}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            />
+          )}
       </View>
-
-      {!disabled && (
-        <TouchableOpacity
-          style={styles.mapButton}
-          onPress={() => setShowMapModal(true)}
-        >
-          <Text style={styles.mapButtonText}>🗺️</Text>
-        </TouchableOpacity>
-      )}
 
       {renderMapModal()}
     </View>
@@ -328,6 +348,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#eee",
     borderRadius: 8,
+    maxHeight: 200,
+    marginTop: 4,
   },
   row: { padding: 13, borderBottomWidth: 0.5, borderBottomColor: "#eee" },
   mainText: { fontSize: 14, color: "#111", fontWeight: "500" },
